@@ -1,0 +1,19 @@
+# Render Blueprint for the API. Values marked sync: false are asked for in the dashboard.
+services:
+  - type: web
+    name: adaptive-rag-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - {key: GOOGLE_API_KEY, sync: false}
+      - {key: TAVILY_API_KEY, sync: false}
+      - {key: MONGODB_URL, sync: false}
+      - {key: MONGODB_DB_NAME, value: adaptive_rag}
+      - {key: API_KEY, generateValue: true}
+      - {key: ADMIN_KEY, generateValue: true}
+      - {key: DAILY_BUDGET_USD, value: "1.0"}
+      # The free plan has 0.1 CPU, where reranking takes many seconds per question.
+      # Set to "true" on a plan with at least 1 CPU and 2 GB.
+      - {key: RERANK_ENABLED, value: "false"}

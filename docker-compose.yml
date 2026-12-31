@@ -1,0 +1,21 @@
+# Whole stack locally: docker compose up --build, then open http://localhost:8501
+services:
+  mongo:
+    image: mongo:8
+    volumes: [mongo-data:/data/db]
+  api:
+    build: .
+    env_file: .env
+    environment:
+      MONGODB_URL: mongodb://mongo:27017
+    ports: ["8000:8000"]
+    depends_on: [mongo]
+  ui:
+    build: ./streamlit_app
+    env_file: .env
+    environment:
+      API_URL: http://api:8000
+    ports: ["8501:8501"]
+    depends_on: [api]
+volumes:
+  mongo-data:

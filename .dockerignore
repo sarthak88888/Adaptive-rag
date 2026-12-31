@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.venv
+venv
+data
+eval
+models
+streamlit_app
+tests
+**/__pycache__
+*.md
