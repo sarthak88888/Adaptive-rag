@@ -1,230 +1,213 @@
 # Adaptive RAG 🧠
 
-**An intelligent, self-correcting Retrieval-Augmented Generation system with agentic query routing**
+**A self-correcting RAG system that decides where to look, cites its sources and measures itself.**
 
-Adaptive RAG doesn't just retrieve-and-generate — it *decides*. For every question, it autonomously chooses whether to search your uploaded documents, answer from general knowledge, or pull live results from the web, then grades its own retrieval quality and retries with a rewritten query if the results aren't good enough.
+For every question it chooses between your uploaded documents, general knowledge and a live web search. It checks whether what it found is relevant, retries once with a better query if not, and says so when it can't find an answer.
 
-Built from the ground up with FastAPI, LangGraph, Google Gemini, MongoDB, and FAISS — including a working Streamlit chat interface.
-
----
-
-## ✨ What Makes This "Adaptive"
-
-Most RAG systems follow one fixed path: embed the question, retrieve chunks, stuff them into a prompt, generate an answer. This system makes decisions at every stage instead:
-
-- **🧭 Smart routing** — an LLM classifier inspects the question *and* a preview of what's actually indexed for that session before deciding whether to hit the document retriever, answer from general knowledge, or search the live web.
-- **🤖 Agentic retrieval** — document lookup isn't a forced step. A ReAct agent reasons about whether calling the retrieval tool is even necessary, and only calls it when it decides it needs to.
-- **✅ Self-grading** — every batch of retrieved content (from documents *or* the web) is graded for relevance by a separate LLM call before it's allowed to reach the final answer.
-- **🔁 Self-correction loop** — if retrieval comes back irrelevant, the query gets automatically rewritten and retried — routed back to the *correct* source (documents vs. web search), not just blindly retried.
-- **📅 Recency-aware synthesis** — web search results are biased toward recent news and explicitly instructed to prioritize the most recent fact when sources conflict, instead of listing contradictions.
+Built with FastAPI, LangGraph, Google Gemini, FAISS, MongoDB and Streamlit.
 
 ---
+
+## ✨ What it does
+
+- **Smart routing.** One LLM call picks the route, using a preview of the session's documents and the recent conversation. The same call rewrites follow-ups like "and for annual plans?" into full questions.
+- **Hybrid search.** BM25 finds exact terms, codes and numbers. FAISS finds passages with the same meaning in different words. Reciprocal rank fusion merges the two.
+- **Cross-encoder reranking.** `ms-marco-MiniLM-L-6-v2` rescores the best 15 candidates and keeps 5. It runs on ONNX Runtime, so PyTorch isn't needed.
+- **Source citations.** Claims carry `[1]` markers that link to the file, page or URL. Markers that point to no real source are removed.
+- **Self-correction with a limit.** Irrelevant results trigger one rewritten search, then an honest "I couldn't find it".
+- **Latency and cost tracking.** Each answer reports time per stage, tokens and cost. `/metrics/summary` gives p50, p95 and totals.
+- **Evaluation.** 76 labeled questions, a retrieval benchmark and RAGAS scoring.
 
 ## 🏗️ Architecture
 
-```
-                          ┌───────────────────┐
-                          │   Query Analysis   │
-                          │  (checks indexed   │
-                          │  context, routes)  │
-                          └─────────┬─────────┘
-                    ┌───────────────┼───────────────┐
-                    ▼               ▼               ▼
-             ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
-             │  Retriever  │ │ General LLM │ │ Web Search  │
-             │ (ReAct +    │ │ (no doc     │ │  (Tavily,   │
-             │  FAISS)     │ │  needed)    │ │  recency-   │
-             └──────┬──────┘ └──────┬──────┘ │  biased)    │
-                    │               │        └──────┬──────┘
-                    ▼               │               ▼
-             ┌─────────────┐        │        ┌─────────────┐
-             │    Grade    │        │        │    Grade    │
-             │ (relevant?) │◄───────┼────────┤ (relevant?) │
-             └──────┬──────┘        │        └──────┬──────┘
-              yes ┌─┴─┐ no          │                │
-                  ▼   ▼             │                │
-          ┌──────────┐ ┌──────────┐ │                │
-          │ Generate │ │ Rewrite  │ │                │
-          │          │ │ (retries │─┴────────────────┘
-          └────┬─────┘ │ correct  │  (routes back to the
-               │        │ source) │   source it came from)
-               ▼        └─────────┘
-          ┌──────────┐
-          │ Response │◄─────────────────────────────┐
-          └──────────┘                               │
-               ▲                                      │
-               └──────────────────────────────────────┘
-                        (General LLM path)
+```mermaid
+flowchart TD
+    Q[Question] --> A[Analyze: hybrid preview + route + standalone question]
+    A -->|general| G[General answer]
+    A -->|index| R[BM25 + FAISS, fused, then reranked]
+    A -->|search| W[Tavily web search]
+    R --> C{Relevant?}
+    W --> C
+    C -->|yes| N[Generate with citations]
+    C -->|no, first time| X[Rewrite query]
+    X -->|same source| R
+    X -->|same source| W
+    C -->|no, again| Z[Say it was not found]
 ```
 
-Built as a stateful graph using **LangGraph**, where a shared state object flows through every node, accumulating context as it goes.
+A typical document question takes 3 LLM calls: route, grade, generate.
 
----
-
-## 🛠️ Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Orchestration | LangGraph 1.x (`StateGraph`) |
-| LLM | Google Gemini (`gemini-flash-lite-latest`) via `langchain-google-genai` |
-| Agent framework | LangGraph `create_react_agent` (ReAct pattern) |
-| Vector store | FAISS, **isolated per session** on disk |
-| Web search | Tavily API (news-biased, recency-aware) |
-| Backend API | FastAPI + Uvicorn (async) |
-| Database | MongoDB (via Motor, async driver) — chat history persistence |
-| Data validation | Pydantic v2 (structured LLM outputs + API request validation) |
-| Frontend | Streamlit (chat UI + document upload) |
-| PDF/text extraction | pypdf |
-
----
-
-## 📂 Project Structure
+## 📂 Project structure
 
 ```
-adaptive-rag/
-├── src/
-│   ├── main.py                      # FastAPI app entrypoint
-│   ├── api/
-│   │   └── routes.py                # /rag/query, /rag/documents/upload, /rag/history
-│   ├── core/
-│   │   └── config.py                # Environment variable loading
-│   ├── config/
-│   │   ├── settings.py              # Loads prompts.yaml into constants
-│   │   └── prompts.yaml             # Classify / grade / rewrite / generate prompts
-│   ├── llms/
-│   │   └── gemini.py                # Shared Gemini chat model instance
-│   ├── models/
-│   │   ├── state.py                 # GraphState (LangGraph shared state)
-│   │   ├── route_identifier.py      # Structured output: routing decision
-│   │   ├── grade.py                 # Structured output: relevance grade
-│   │   └── query_request.py         # API request validation
-│   ├── rag/
-│   │   ├── graph_builder.py         # The LangGraph state machine — core logic
-│   │   ├── reAct_agent.py           # Agentic retrieval wrapper
-│   │   ├── retriever_setup.py       # Per-session FAISS: build, save, load
-│   │   └── document_upload.py       # PDF/TXT extraction + indexing
-│   ├── tools/
-│   │   └── graph_tools.py           # classify_query, grade_documents, rewrite_query, web_search, retrieve_documents
-│   ├── memory/
-│   │   └── chat_history_mongo.py    # Async save/retrieve chat history
-│   └── db/
-│       └── mongo_client.py          # Motor (async MongoDB) client
-├── streamlit_app/
-│   └── app.py                       # Chat UI + document upload sidebar
-├── faiss_indexes/                   # Runtime data, gitignored — per-session vector stores
-├── requirements.txt
-└── .env                              # API keys, gitignored
+src/
+├── main.py                   # App, /health, /ready
+├── api/routes.py             # Endpoints
+├── api/guards.py             # API key, rate limits, daily budget
+├── core/config.py            # Every setting, from environment variables
+├── core/tracking.py          # Latency, tokens, cost
+├── config/                   # prompts.yaml, pricing.yaml
+├── llms/gemini.py            # All Gemini calls
+├── db/                       # MongoDB and SQLite storage, same interface
+├── rag/graph_builder.py      # The LangGraph state machine
+├── rag/hybrid.py             # BM25 + FAISS + fusion
+├── rag/bm25.py, reranker.py, citations.py, document_upload.py
+└── tools/web_search.py
+streamlit_app/                # Chat UI, deployed separately
+eval/                         # Corpus, questions, benchmarks
+tests/
 ```
 
 ---
 
-## 🔒 Key Design Decisions (and bugs fixed along the way)
+## 🚀 Run it locally
 
-This project was built by auditing an existing reference implementation, identifying real architectural flaws, and rebuilding those pieces correctly — not just copying a tutorial.
+You need Python 3.11, a [Gemini API key](https://aistudio.google.com/apikey) and, for web search, a [Tavily key](https://app.tavily.com).
 
-- **Per-session data isolation.** The original design used a single global in-memory vector store shared by every user — meaning one person's upload could silently overwrite another's. This implementation persists a separate FAISS index and description file per `session_id` on disk, surviving restarts and correctly isolating users.
-- **Context-aware routing.** Initial testing revealed the query classifier was routing "blind" — deciding a route based on the question text alone, with no awareness of whether a relevant document had even been uploaded. Fixed by having the classifier preview retrieved context before making its routing decision.
-- **Bidirectional self-correction.** The retry/rewrite loop initially always routed back to the document retriever, even when a *web search* result had been graded irrelevant — meaning failed searches would incorrectly search local documents instead of retrying the web. Fixed by tracking the originating source in graph state and routing rewrites back to the correct node.
-- **Message persistence ordering.** Chat history was originally saved before the RAG graph executed, meaning a failed request (e.g. a rate limit error) would leave an orphaned "user asked X" record with no corresponding answer. Fixed by only persisting messages after a successful generation.
-- **Search answer quality.** Early web search results caused the model to hedge between conflicting facts from different years instead of answering confidently. Fixed by biasing Tavily toward recent news results and explicitly prompting the generator to prioritize the most recent, timestamped information.
-- **Secret hygiene.** A stray editor recovery file briefly introduced an exposed API key into git history. It was identified via GitHub's push protection, the key was rotated, and the file was surgically removed from the entire commit history using `git-filter-repo` rather than just deleted going forward.
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Python 3.11
-- Docker (for MongoDB)
-- A free [Google Gemini API key](https://aistudio.google.com/apikey)
-- A free [Tavily API key](https://app.tavily.com)
-
-### 1. Clone and set up the environment
 ```bash
-git clone https://github.com/sarthak88888/Adaptive-rag.git
-cd Adaptive-rag
-python3.11 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 2. Configure environment variables
-Create a `.env` file in the project root:
-```env
-GOOGLE_API_KEY=your_gemini_api_key
-TAVILY_API_KEY=your_tavily_api_key
-MONGODB_URL=mongodb://localhost:27017
-MONGODB_DB_NAME=adaptive_rag
-LLM_PROVIDER=gemini
-```
-
-### 3. Start MongoDB
-```bash
-docker run -d --name adaptive-rag-mongo -p 27017:27017 mongo:latest
-```
-
-### 4. Run the API
-```bash
+python3.11 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt -r streamlit_app/requirements.txt
+cp .env.example .env                      # then fill in the keys
 uvicorn src.main:app --reload --port 8000
+API_KEY=<same as .env> streamlit run streamlit_app/app.py   # second terminal
 ```
-API docs available at `http://localhost:8000/docs`
 
-### 5. Run the UI (in a separate terminal)
+Without `MONGODB_URL`, data goes to a local SQLite file, so no database setup is needed. To run everything including MongoDB: `docker compose up --build`.
+
+Tests: `pip install -r requirements-dev.txt && python -m pytest`
+
+---
+
+## 📊 Evaluation
+
+`eval/questions.jsonl` has 76 questions over 8 documents about a fictional cloud platform:
+
+| Type | Count | Tests |
+|---|---|---|
+| exact | 16 | Error codes, commands, settings |
+| paraphrase | 24 | Questions worded unlike the document |
+| number | 14 | The right value among similar ones |
+| multi | 8 | Answers that need two passages |
+| unanswerable | 8 | Does it decline instead of inventing? |
+| general, search | 6 | Routing |
+
+Each answerable question is labeled with quotes from the source text, so labels stay valid when chunk settings change.
+
 ```bash
-streamlit run streamlit_app/app.py
+python -m eval.retrieval_eval               # BM25 vs dense vs hybrid vs hybrid+rerank
+pip install -r eval/requirements.txt        # best in a separate virtual environment
+python -m eval.ragas_eval --limit 5         # trial run
+python -m eval.ragas_eval                   # full run, resumes if interrupted
 ```
-Open `http://localhost:8501`
+
+On Gemini's free tier add `--pause 10` or more. Results are written to `eval/results/`.
+
+### Results
+
+BM25 alone, 62 answerable questions, 25 chunks:
+
+| mode | hit@1 | hit@3 | hit@5 | recall@5 | MRR |
+|---|---|---|---|---|---|
+| bm25 | 0.645 | 0.774 | 0.823 | 0.806 | 0.720 |
+| dense | *run the benchmark* | | | | |
+| hybrid | *run the benchmark* | | | | |
+| hybrid+rerank | *run the benchmark* | | | | |
+
+| BM25 MRR by type | exact | number | multi | paraphrase |
+|---|---|---|---|---|
+| | 1.000 | 0.946 | 0.938 | 0.329 |
+
+Keyword search is excellent on codes and numbers and poor on paraphrases, which is the gap dense retrieval should close.
+
+**Limits of this benchmark.** The corpus is small and synthetic, so compare configurations with it rather than quoting scores as real-world accuracy. Add questions from your own documents: put files in `eval/corpus/` and lines in `questions.jsonl`. The tests check that every quote exists.
 
 ---
 
-## 📡 API Reference
+## 🌐 Deploy
 
-### `POST /rag/query`
-Ask a question. Automatically routed and answered.
+The API and the UI deploy separately. Both need the same `API_KEY`.
 
-**Request**
+**1. Database.** Create a free MongoDB Atlas cluster and allow access from your host. Most hosts have a temporary disk, so without MongoDB every restart loses all uploads.
+
+**2. API.** The `Dockerfile` runs on any container host.
+
+| Host | Reranking | Notes |
+|---|---|---|
+| Google Cloud Run, 1 CPU, 2 GB | Yes | Scales to zero, has a monthly free allowance, needs a billing account |
+| Render free, 0.1 CPU, 512 MB | No | `render.yaml` is ready. Sleeps after 15 idle minutes |
+| Any host with 1 CPU and 2 GB | Yes | Railway, Fly.io, a VPS |
+
+Cloud Run:
+```bash
+gcloud run deploy adaptive-rag-api --source . --region asia-south1 \
+  --cpu 1 --memory 2Gi --max-instances 1 --concurrency 20 --allow-unauthenticated \
+  --set-env-vars "GOOGLE_API_KEY=...,TAVILY_API_KEY=...,MONGODB_URL=...,API_KEY=...,ADMIN_KEY=..."
+```
+Keep `--max-instances 1`, because rate limits are counted in memory. For anything beyond a demo, use Secret Manager instead of `--set-env-vars`.
+
+**3. UI.** On Streamlit Community Cloud, set the main file to `streamlit_app/app.py` and add these secrets:
+```toml
+API_URL = "https://your-api-url"
+API_KEY = "the same value as the API"
+```
+
+**4. Check.** `/ready` should show `"database": "ok"` and the reranker as `ready` (or `disabled` on Render free).
+
+### Built-in protection
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `API_KEY` | off | Only your UI can call the API. **Set it before going live** |
+| `DAILY_BUDGET_USD` | 1.0 | Stops answering once the day's tracked cost reaches this |
+| `SESSION_REQUESTS_PER_MIN` / `GLOBAL_REQUESTS_PER_MIN` | 10 / 60 | Rate limits |
+| `MAX_UPLOAD_MB` / `MAX_CHUNKS_PER_SESSION` | 10 / 1000 | Upload limits |
+| `SESSION_TTL_DAYS` | 7 | Uploads and chats are deleted after this |
+
+The budget uses the prices in `src/config/pricing.yaml`. Keep them current, and set a hard limit in Google Cloud billing too. Embedding tokens are estimated, LLM tokens are exact.
+
+---
+
+## 📡 API
+
+Send `X-API-Key` with every `/rag` request when `API_KEY` is set. A `session_id` is 16 to 64 letters, digits, `-` or `_`. Use a UUID, since knowing it grants access to the session.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /rag/query` | Ask: `{"query": "...", "session_id": "..."}` |
+| `POST /rag/documents/upload` | Form fields `file`, `session_id`, `description` |
+| `GET /rag/documents/{session_id}` | List documents |
+| `GET /rag/history/{session_id}` | Latest messages, oldest first |
+| `DELETE /rag/sessions/{session_id}` | Delete everything in a session |
+| `GET /metrics/summary?hours=24` | Usage totals, needs `X-Admin-Key` |
+| `GET /health`, `GET /ready` | Liveness and readiness |
+
 ```json
 {
-  "query": "What projects has this person worked on?",
-  "session_id": "your-session-id"
+  "result": {"type": "ai", "content": "Refunds are possible within 30 days [1]."},
+  "citations": [{"id": 1, "source": "policy.pdf", "page": 3, "url": null, "snippet": "..."}],
+  "route": "index",
+  "metrics": {"latency_ms": 1840.2, "stages_ms": {"route": 610.4, "rerank": 540.1},
+              "input_tokens": 2975, "output_tokens": 75, "llm_calls": 3, "cost_usd": 0.00108}
 }
 ```
 
-**Response**
-```json
-{
-  "result": {
-    "type": "ai",
-    "content": "..."
-  }
-}
-```
-
-### `POST /rag/documents/upload`
-Upload a PDF or TXT file for retrieval-augmented answers, scoped to a session.
-
-**Form data:** `file`, `session_id`, `description` (optional)
-
-### `GET /rag/history/{session_id}`
-Retrieve the full conversation history for a session, in order.
-
 ---
 
-## 🖥️ Demo
+## 🔒 Design decisions
 
-Upload a document (a resume, a report, anything), then ask questions about it — the system correctly routes to your document. Ask a general knowledge question — it skips retrieval entirely. Ask something time-sensitive — it searches the live web and reasons about recency.
+- **Per-session isolation.** Every query is filtered by session, and uploads add to a session instead of replacing it.
+- **No pickle files.** Chunks and vectors are stored as plain data and the FAISS index is rebuilt in memory. The earlier version loaded pickled indexes from a path built with the user's session id, which was unsafe on a public server.
+- **Direct retrieval instead of a ReAct agent.** The router has already decided to search, so an agent deciding again only added two LLM calls.
+- **Own BM25.** `rank_bm25` gives zero or negative weight to words found in half the chunks or more, which breaks ranking on short documents.
+- **One rerank at a time.** Parallel runs multiplied memory use. If the queue is longer than 3 seconds, reranking is skipped for that request.
+- **Works when parts fail.** If query embedding fails, BM25 carries on. If the reranker fails, the fused order is used.
+- **Messages are saved after success,** so a failed request never leaves an unanswered question in the history.
 
-*(Add a screenshot or short screen recording of the Streamlit UI here.)*
+## 🗺️ Next steps
 
----
-
-## 🗺️ Possible Future Improvements
-
-- Async LangGraph execution (`.ainvoke()`) to avoid blocking FastAPI's event loop during graph runs
-- Automated cleanup of old/stale session FAISS indexes
-- Streaming responses instead of waiting for full generation
-- Answer verification/faithfulness scoring before returning a response
-- Multi-document upload per session
+- Stream answers as they are generated
+- OCR for scanned PDFs
+- User accounts, in place of unguessable session ids
 
 ---
 ## 👤 Author

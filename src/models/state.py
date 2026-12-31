@@ -1,12 +1,17 @@
-from typing import TypedDict, List, Optional
-from langchain_core.messages import BaseMessage
+from typing import TypedDict
 
-class GraphState(TypedDict):
-    query: str
+
+class GraphState(TypedDict, total=False):
+    question: str  # the user's question, made standalone by the router
+    query: str  # what is searched for; changes when a search is retried
     session_id: str
-    route: Optional[str]
-    documents: Optional[List[str]]
-    relevant: Optional[str]
-    source: Optional[str]
-    generation: Optional[str]
-    messages: Optional[List[BaseMessage]]
+    history: list[dict]
+    documents: list[dict]
+    route: str
+    searched_query: str  # the query that produced `candidates`
+    candidates: list[dict]
+    sources: list[dict]
+    relevant: bool
+    rewrites: int
+    answer: str
+    citations: list[dict]

@@ -1,0 +1,4 @@
+# Installed separately so the production image stays small.
+-r ../requirements.txt
+ragas==0.4.4
+openai==2.46.0

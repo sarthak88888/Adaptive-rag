@@ -1,0 +1,13 @@
+# USD per 1M tokens, standard paid tier. Checked 2026-12-31 against
+# https://ai.google.dev/gemini-api/docs/pricing - prices change, so re-check.
+# Keys match by longest prefix, so "gemini-3.5-flash-lite-001" uses "gemini-3.5-flash-lite".
+llm:
+  gemini-3.5-flash-lite: {input: 0.30, output: 2.50}
+  gemini-3.1-flash-lite: {input: 0.25, output: 1.50}
+  gemini-2.5-flash-lite: {input: 0.10, output: 0.40}
+  gemini-3.8-flash: {input: 1.50, output: 7.50}   # price from 1 January 2027
+  gemini-3.6-flash: {input: 1.50, output: 7.50}   # price from 1 January 2027
+embedding:
+  gemini-embedding-001: 0.15
+# USD per Tavily credit (one basic search). Set to 0 while on the free plan.
+web_search: 0.008
