@@ -114,17 +114,32 @@ On Gemini's free tier add `--pause 10` or more. Results are written to `eval/res
 
 ### Results
 
-BM25 alone, 62 answerable questions, 25 chunks:
+62 answerable questions, 25 chunks, `gemini-embedding-001` embeddings, run on 1 January 2027:
 
 | mode | hit@1 | hit@3 | hit@5 | recall@5 | MRR |
 |---|---|---|---|---|---|
-| bm25 | 0.645 | 0.774 | 0.823 | 0.806 | 0.720 |
+| BM25 | 0.645 | 0.774 | 0.823 | 0.806 | 0.720 |
+| Dense (FAISS) | **0.855** | **0.968** | **0.968** | **0.960** | **0.912** |
+| Hybrid | 0.774 | 0.871 | 0.935 | 0.927 | 0.844 |
+| Hybrid + rerank | 0.790 | 0.887 | 0.935 | 0.935 | 0.852 |
 
-| BM25 MRR by type | exact | number | multi | paraphrase |
+MRR by question type:
+
+| mode | exact | paraphrase | number | multi |
 |---|---|---|---|---|
-| | 1.000 | 0.946 | 0.938 | 0.329 |
+| BM25 | 1.000 | 0.329 | 0.946 | 0.938 |
+| Dense (FAISS) | 1.000 | **0.873** | 0.830 | 1.000 |
+| Hybrid | 1.000 | 0.649 | 0.911 | 1.000 |
+| Hybrid + rerank | 0.969 | 0.660 | **0.964** | 1.000 |
 
-Keyword search is excellent on codes and numbers and poor on paraphrases, which is the gap dense retrieval should close. Run `python -m eval.retrieval_eval` with a Gemini key to compare all four modes.
+**What this shows**
+
+- **Dense search alone scored best overall.** Hybrid clearly beat BM25 but did not beat dense.
+- **The gap comes from paraphrases.** BM25 does badly on them, and fusion gives both rankings equal weight, so its poor results pull the good dense results down.
+- **Hybrid helps when one value has to be picked out among similar ones.** On number questions, hybrid with reranking scored 0.964 against 0.830 for dense.
+- **Reranking added little overall** (0.844 to 0.852) for about 190 ms more per query on a laptop.
+
+The next experiment is to give dense results more weight in the fusion, tuned on a separate set of questions. The app keeps hybrid search for now: at 5 results, which is what the LLM receives, the difference from dense is 2 questions out of 62.
 
 **Limits of this benchmark.** The corpus is small and synthetic, so compare configurations with it rather than quoting scores as real-world accuracy. Add questions from your own documents: put files in `eval/corpus/` and lines in `questions.jsonl`. The tests check that every quote exists.
 
