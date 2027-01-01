@@ -153,6 +153,11 @@ API_KEY = "the same value as the API"
 
 **4. Check.** `/ready` should show `"database": "ok"` and the reranker as `ready` (or `disabled` on Render free).
 
+### Alternative: one free app on Streamlit Community Cloud
+
+`standalone/app.py` runs the API and the chat screen in one process, so there is only one thing to host.
+Main file: `standalone/app.py`, Python 3.11. Secrets: `GOOGLE_API_KEY`, `TAVILY_API_KEY`, `MONGODB_URL`. Do not set `API_URL`.
+
 ### Built-in protection
 
 | Setting | Default | Purpose |

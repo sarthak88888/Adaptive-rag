@@ -67,7 +67,7 @@ generate: |
 
 general: |
   Answer the user's message helpfully and concisely. Today is {today}.
-  You have no sources for this one, so do not invent citations, and say so if you are unsure.
+  Do not add citations or mention sources. If you are unsure of something, say so.
 
   <conversation>
   {history}

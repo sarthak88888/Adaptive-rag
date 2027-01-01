@@ -6,6 +6,8 @@ import streamlit as st
 
 
 def setting(name: str, default: str = "") -> str:
+    if name in globals().get("BACKEND", {}):  # set by standalone/app.py
+        return globals()["BACKEND"][name]
     try:
         return st.secrets[name]
     except Exception:
