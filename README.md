@@ -6,13 +6,15 @@ For every question it chooses between your uploaded documents, general knowledge
 
 Built with FastAPI, LangGraph, Google Gemini, FAISS, MongoDB and Streamlit.
 
+**[▶ Try the live demo](https://adaptive-rag-nmdxqlbejlmntcgqew2pjp.streamlit.app)** (if it is asleep, click the button to wake it)
+
 ---
 
 ## ✨ What it does
 
 - **Smart routing.** One LLM call picks the route, using a preview of the session's documents and the recent conversation. The same call rewrites follow-ups like "and for annual plans?" into full questions.
 - **Hybrid search.** BM25 finds exact terms, codes and numbers. FAISS finds passages with the same meaning in different words. Reciprocal rank fusion merges the two.
-- **Cross-encoder reranking.** `ms-marco-MiniLM-L-6-v2` rescores the best 15 candidates and keeps 5. It runs on ONNX Runtime, so PyTorch isn't needed.
+- **Cross-encoder reranking.** `ms-marco-MiniLM-L-6-v2` rescores the best 15 candidates and keeps 5. It runs on ONNX Runtime, so PyTorch isn't needed. It is switched off in the free live demo to save memory.
 - **Source citations.** Claims carry `[1]` markers that link to the file, page or URL. Markers that point to no real source are removed.
 - **Self-correction with a limit.** Irrelevant results trigger one rewritten search, then an honest "I couldn't find it".
 - **Latency and cost tracking.** Each answer reports time per stage, tokens and cost. `/metrics/summary` gives p50, p95 and totals.
@@ -53,7 +55,8 @@ src/
 ├── rag/hybrid.py             # BM25 + FAISS + fusion
 ├── rag/bm25.py, reranker.py, citations.py, document_upload.py
 └── tools/web_search.py
-streamlit_app/                # Chat UI, deployed separately
+standalone/app.py             # API and chat UI as one app (used by the live demo)
+streamlit_app/                # Chat UI on its own, for deploying separately
 eval/                         # Corpus, questions, benchmarks
 tests/
 ```
@@ -65,11 +68,18 @@ tests/
 You need Python 3.11, a [Gemini API key](https://aistudio.google.com/apikey) and, for web search, a [Tavily key](https://app.tavily.com).
 
 ```bash
-python3.11 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt -r streamlit_app/requirements.txt
+python3.11 -m venv venv
+source venv/bin/activate                  # Windows: .\venv\Scripts\Activate.ps1
+pip install -r standalone/requirements.txt
 cp .env.example .env                      # then fill in the keys
+streamlit run standalone/app.py
+```
+
+To run the API and the UI as separate processes, leave `API_KEY` empty in `.env` and use two terminals:
+
+```bash
 uvicorn src.main:app --reload --port 8000
-API_KEY=<same as .env> streamlit run streamlit_app/app.py   # second terminal
+streamlit run streamlit_app/app.py
 ```
 
 Without `MONGODB_URL`, data goes to a local SQLite file, so no database setup is needed. To run everything including MongoDB: `docker compose up --build`.
@@ -109,21 +119,33 @@ BM25 alone, 62 answerable questions, 25 chunks:
 | mode | hit@1 | hit@3 | hit@5 | recall@5 | MRR |
 |---|---|---|---|---|---|
 | bm25 | 0.645 | 0.774 | 0.823 | 0.806 | 0.720 |
-| dense | *run the benchmark* | | | | |
-| hybrid | *run the benchmark* | | | | |
-| hybrid+rerank | *run the benchmark* | | | | |
 
 | BM25 MRR by type | exact | number | multi | paraphrase |
 |---|---|---|---|---|
 | | 1.000 | 0.946 | 0.938 | 0.329 |
 
-Keyword search is excellent on codes and numbers and poor on paraphrases, which is the gap dense retrieval should close.
+Keyword search is excellent on codes and numbers and poor on paraphrases, which is the gap dense retrieval should close. Run `python -m eval.retrieval_eval` with a Gemini key to compare all four modes.
 
 **Limits of this benchmark.** The corpus is small and synthetic, so compare configurations with it rather than quoting scores as real-world accuracy. Add questions from your own documents: put files in `eval/corpus/` and lines in `questions.jsonl`. The tests check that every quote exists.
 
 ---
 
 ## 🌐 Deploy
+
+### Option A: one free app (used by the live demo)
+
+`standalone/app.py` runs the API and the chat screen in one process on Streamlit Community Cloud.
+
+1. Create a free MongoDB Atlas cluster. Under Network Access allow `0.0.0.0/0`, and use a strong password.
+2. On [Streamlit Community Cloud](https://share.streamlit.io), create an app with main file `standalone/app.py` and Python 3.11.
+3. Add these secrets, and do not set `API_URL`:
+   ```toml
+   GOOGLE_API_KEY = "..."
+   TAVILY_API_KEY = "..."
+   MONGODB_URL = "mongodb+srv://..."
+   ```
+
+### Option B: separate API and UI
 
 The API and the UI deploy separately. Both need the same `API_KEY`.
 
@@ -134,7 +156,7 @@ The API and the UI deploy separately. Both need the same `API_KEY`.
 | Host | Reranking | Notes |
 |---|---|---|
 | Google Cloud Run, 1 CPU, 2 GB | Yes | Scales to zero, has a monthly free allowance, needs a billing account |
-| Render free, 0.1 CPU, 512 MB | No | `render.yaml` is ready. Sleeps after 15 idle minutes |
+| Render free, 0.1 CPU, 512 MB | No | `render.yaml` is ready. Sleeps after 15 idle minutes, and in our tests (January 2027) it did not wake again without a redeploy |
 | Any host with 1 CPU and 2 GB | Yes | Railway, Fly.io, a VPS |
 
 Cloud Run:
@@ -153,16 +175,11 @@ API_KEY = "the same value as the API"
 
 **4. Check.** `/ready` should show `"database": "ok"` and the reranker as `ready` (or `disabled` on Render free).
 
-### Alternative: one free app on Streamlit Community Cloud
-
-`standalone/app.py` runs the API and the chat screen in one process, so there is only one thing to host.
-Main file: `standalone/app.py`, Python 3.11. Secrets: `GOOGLE_API_KEY`, `TAVILY_API_KEY`, `MONGODB_URL`. Do not set `API_URL`.
-
 ### Built-in protection
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `API_KEY` | off | Only your UI can call the API. **Set it before going live** |
+| `API_KEY` | off | Only your UI can call the API. **Set it before going live** with Option B. Option A creates its own |
 | `DAILY_BUDGET_USD` | 1.0 | Stops answering once the day's tracked cost reaches this |
 | `SESSION_REQUESTS_PER_MIN` / `GLOBAL_REQUESTS_PER_MIN` | 10 / 60 | Rate limits |
 | `MAX_UPLOAD_MB` / `MAX_CHUNKS_PER_SESSION` | 10 / 1000 | Upload limits |
